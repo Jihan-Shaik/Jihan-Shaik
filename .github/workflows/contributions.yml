@@ -73,9 +73,12 @@ jobs:
               return X0 + PITCH * c + 7
 
 
-          def label(c):
+          YEAR = datetime.date.fromisoformat(weeks[-1]["contributionDays"][-1]["date"]).year
+
+
+          def label(c):  # date the week starts; year shown only if it isn't the current one
               d = datetime.date.fromisoformat(weeks[c]["firstDay"])
-              return "%d %s %d" % (d.day, MONTHS[d.month - 1], d.year)
+              return "%d %s" % (d.day, MONTHS[d.month - 1]) + ("" if d.year == YEAR else " %d" % d.year)
 
 
           def pc(t):
@@ -124,18 +127,30 @@ jobs:
           tot = cum[-1]
           area = curve + "L%.1f %d L%.1f %d Z" % (xs[-1], BASE, xs[0], BASE)
 
-          # marked weeks: first busy week, peak week, current week
-          peak = wk.index(mx)
-          start = next(c for c in range(COLS) if wk[c] >= 0.1 * mx)
-          marks = [peak]
-          for c in (start, COLS - 1 if wk[-1] > 0 else None):
-              if c is not None and all(abs(c - j) >= 5 for j in marks):
-                  marks.append(c)
-          marks.sort()
+          # peaks: every local maximum that visibly stands out from the curve around it
+          # (prominence of at least 6 of the 100 px plot height)
+          hgt = [BASE - y for y in ys]
 
-          # date labels: above the dot if there is room, else beside it; skip text rather than overlap
+
+          def prominence(i):
+              bases = []
+              for step in (-1, 1):
+                  j, low = i + step, None
+                  while 0 <= j < COLS and hgt[j] <= hgt[i]:
+                      low = hgt[j] if low is None else min(low, hgt[j])
+                      j += step
+                  bases.append(0.0 if low is None else low)
+              return hgt[i] - max(bases)
+
+
+          cands = [i for i in range(COLS) if hgt[i] > 0
+                   and (i == 0 or hgt[i] >= hgt[i - 1]) and (i == COLS - 1 or hgt[i] > hgt[i + 1])]
+          peaks = sorted((c for c in cands if prominence(c) >= 6), key=prominence, reverse=True)
+
+          # date labels, biggest peaks first: above the dot, else beside or below it;
+          # a peak whose date can't fit without overlapping is left unmarked
           boxes, spots = [], {}
-          for c in sorted(marks, key=lambda c: (c != peak, c)):
+          for c in peaks:
               x, y = xs[c], ys[c]
               txt = label(c)
               w = 8 * len(txt) + 4
@@ -145,24 +160,26 @@ jobs:
                   above = ("end", x + 8, y - 17, x + 8 - w)
               else:
                   above = ("middle", x, y - 17, x - w / 2)
-              for anc, tx, ty, x0 in (above, ("start", x + 11, y - 6, x + 11), ("end", x - 11, y - 6, x - 11 - w)):
+              for anc, tx, ty, x0 in (above, ("start", x + 11, y - 6, x + 11), ("end", x - 11, y - 6, x - 11 - w),
+                                      (above[0], above[1], y + 25, above[3])):
                   r = (x0, ty - 14, x0 + w, ty + 5)
                   if r[0] < 10 or r[2] > W - 10 or r[1] < 4 or r[3] > CY0 - 8:
+                      continue
+                  if any(r[0] - 6 < xs[o] < r[2] + 6 and r[1] - 6 < ys[o] < r[3] + 6 for o in peaks if o != c):
                       continue
                   if all(r[2] <= b[0] or r[0] >= b[2] or r[3] <= b[1] or r[1] >= b[3] for b in boxes):
                       boxes.append(r)
                       spots[c] = (anc, tx, ty, txt)
                       break
+          marks = sorted(spots)
 
           dots, kf, rules = [], [], []
           for j, c in enumerate(marks):
               x, y = xs[c], ys[c]
               a = cum[c] / tot * D + .03
-              text = ""
-              if c in spots:
-                  anc, tx, ty, txt = spots[c]
-                  lab = 'x="%.1f" y="%.1f" text-anchor="%s">%s</text>' % (tx, ty, anc, txt)
-                  text = '<text class="ho" %s<text class="co" %s' % (lab, lab)
+              anc, tx, ty, txt = spots[c]
+              lab = 'x="%.1f" y="%.1f" text-anchor="%s">%s</text>' % (tx, ty, anc, txt)
+              text = '<text class="ho" %s<text class="co" %s' % (lab, lab)
               dots.append('<g class="dot k%d"><circle class="ring" cx="%.1f" cy="%.1f" r="8"/>'
                           '<circle class="ring b" cx="%.1f" cy="%.1f" r="8"/><circle class="core" cx="%.1f" cy="%.1f" r="5"/>%s</g>'
                           % (j, x, y, x, y, x, y, text))
@@ -209,7 +226,7 @@ jobs:
 
           d_last = datetime.date.fromisoformat(weeks[-1]["contributionDays"][-1]["date"])
           title = ("Contribution grid for the year up to %d %s %d, with weekly activity drawn as an animated curve "
-                   "above it; key weeks pulse and show the date each week starts" % (d_last.day, MONTHS[d_last.month - 1], d_last.year))
+                   "above it; each peak pulses and shows the date its week starts" % (d_last.day, MONTHS[d_last.month - 1], d_last.year))
           svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" role="img" aria-labelledby="t">\n'
                  % (W, H, W, H)
                  + '<title id="t">%s</title>\n' % title
@@ -227,7 +244,7 @@ jobs:
                  + "".join(dots) + "\n</g>\n</svg>\n")
           with open(OUT, "w", encoding="utf-8") as f:
               f.write(svg)
-          print("Rebuilt %s: %d contributions over %d weeks; marked weeks start %s"
+          print("Rebuilt %s: %d contributions over %d weeks; peaks marked: %s"
                 % (OUT, cal["totalContributions"], COLS, ", ".join(label(c) for c in marks)))
 
       - name: Commit if changed
